@@ -5,6 +5,7 @@ import os from 'node:os';
 import { askOllama, type AskModel } from './ollama';
 import { ConversationMemory } from './memory';
 import { TaskStore, TaskError } from './tasks';
+import { capabilities, readCapability } from './capabilities';
 import { planWithOllama, validatePlan, type Plan, type PlanModel } from './planner';
 
 export const allowedOrigins = new Set([
@@ -137,7 +138,20 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
     if (!Number.isSafeInteger(version) || version < 1) return reply.code(400).send({error:'Invalid version'});
     try { tasks.remove(request.params.id,version); return {removed:true}; } catch (error) { return taskFailure(error,reply); }
   });
-  app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'manual-task-tracking', phase: 8, features: { planning: true, tasks: !!tasks, memory: !!memory, nativeExecution: false } }));
+  app.get('/v1/capabilities', async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    return {capabilities, nativeExecution:false};
+  });
+  app.post<{Body:{id?:unknown}}>('/v1/capabilities/read', {bodyLimit:2048}, async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    const id = request.body?.id;
+    if (typeof id !== 'string' || id.length > 64) return reply.code(400).send({error:'Invalid capability ID'});
+    if (!capabilities.some(c => c.id === id && c.available)) return reply.code(403).send({error:'Capability unavailable'});
+    const result = readCapability(id);
+    return {id,access:'read-only',result};
+  });
+  // Phase 8 stays as the API compatibility version for the existing dashboard.
+  app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'manual-task-tracking', phase: 8, implementationPhase: 10, features: { planning: true, tasks: !!tasks, memory: !!memory, diagnostics: true, nativeExecution: false } }));
   app.get('/jarvis-core', {
     websocket: true,
     preValidation: async (request, reply) => {

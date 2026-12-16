@@ -206,3 +206,25 @@ test('persistent task lifecycle enforces explicit manual transitions', async () 
     assert.equal((await app.inject({url:'/v1/tasks',headers})).json().tasks.length,0);
   } finally { await app.close(); rmSync(dir,{recursive:true,force:true}); }
 });
+
+test('capabilities require authentication and expose only fixed read-only diagnostics', async () => {
+  const app = await buildCore(token);
+  const headers = {authorization:'Bearer '+token};
+  try {
+    assert.equal((await app.inject('/v1/capabilities')).statusCode,401);
+    const listing = await app.inject({url:'/v1/capabilities',headers});
+    assert.equal(listing.statusCode,200);
+    assert.equal(listing.json().nativeExecution,false);
+    const read = (id:string) => app.inject({method:'POST',url:'/v1/capabilities/read',headers,payload:{id}});
+    const resources = await read('system.resources');
+    assert.equal(resources.statusCode,200);
+    assert.ok(resources.json().result.cpuCores >= 1);
+    assert.equal(typeof resources.json().result.freeMemoryGiB,'number');
+    assert.equal((await read('system.platform')).statusCode,200);
+    assert.equal((await read('system.clock')).statusCode,200);
+    assert.equal((await read('apps.launch')).statusCode,403);
+    assert.equal((await read('files.manage')).statusCode,403);
+    assert.equal((await read('unknown')).statusCode,403);
+    assert.equal((await app.inject({method:'POST',url:'/v1/capabilities/read',payload:{id:'system.clock'}})).statusCode,401);
+  } finally {await app.close();}
+});
