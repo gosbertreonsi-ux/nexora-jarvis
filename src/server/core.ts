@@ -8,7 +8,7 @@ export const allowedOrigins = new Set([
   'http://127.0.0.1:3010',
 ]);
 
-type Packet = { status: string; text?: string; action?: string; metrics?: Record<string, unknown> };
+type Packet = { status: string; protocol?: string; text?: string; action?: string; metrics?: Record<string, unknown> };
 
 export function metrics() {
   return {
@@ -64,6 +64,7 @@ export async function buildCore(token: string) {
       if (telemetry) clearInterval(telemetry);
       clients--;
     });
+    send({ status: 'AUTH_REQUIRED', protocol: 'nexora-local-v1' });
     socket.on('message', (raw, binary) => {
       if (binary) { socket.close(1003, 'Text only'); return; }
       let packet: Record<string, unknown>;
@@ -82,7 +83,7 @@ export async function buildCore(token: string) {
         }
         authenticated = true;
         clearTimeout(timeout);
-        send({ status: 'READY', action: 'STANDBY', text: 'Authenticated local JARVIS core online. Read-only mode.' });
+        send({ status: 'READY', protocol: 'nexora-local-v1', action: 'STANDBY', text: 'Authenticated local JARVIS core online. Read-only mode.' });
         send({ status: 'TELEMETRY', metrics: metrics() });
         telemetry = setInterval(() => send({ status: 'TELEMETRY', metrics: metrics() }), 4000);
         return;
