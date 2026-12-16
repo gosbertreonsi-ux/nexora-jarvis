@@ -1,10 +1,13 @@
 import 'dotenv/config';
 import { buildCore } from './core';
+import { ConversationMemory } from './memory';
+import { resolve } from 'node:path';
 
 async function start() {
   const port = Number(process.env.PORT || '8082');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
-  const app = await buildCore(process.env.JARVIS_TOKEN || '');
+  const memory = process.env.JARVIS_MEMORY_ENABLED === '1' ? new ConversationMemory(resolve('.jarvis-data', 'history.json')) : undefined;
+  const app = await buildCore(process.env.JARVIS_TOKEN || '', undefined, memory);
   await app.listen({ host: '127.0.0.1', port });
   console.log('JARVIS read-only core listening on 127.0.0.1:' + port);
   const stop = () => {

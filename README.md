@@ -1,6 +1,6 @@
 # Nexora JARVIS — secure local recovery
 
-This branch runs a read-only local core; the original main branch is preserved. No shell execution, application launching, file modification, vault operations, or external access is enabled.
+This branch runs a read-only local core; the original main branch is preserved. No shell execution, application launching, arbitrary file modification, vault operations, or external access is enabled. Optional local conversation storage is described below.
 
 Generate a new local 32-byte random token in PowerShell and start the service:
 
@@ -27,3 +27,7 @@ Commands: help, system status, current time. Unknown commands are denied. Hardwa
 Start Ollama locally and install qwen2.5:3b if missing. Use the authenticated POST /v1/ask route with JSON {"question":"Hello"} or the authenticated WebSocket command "ask Hello". The AI sends text only, never invokes native commands or tools. Generation is limited to one concurrent request, 256 output tokens, and a 120-second timeout. No cloud model is selectable. The automated tests use a mock model; live Ollama testing is required on Windows.
 
 The companion dashboard's final versioned handshake is not yet verified, so use the HTTP route for local testing until dashboard integration is completed.
+
+## Optional conversation memory
+
+Set JARVIS_MEMORY_ENABLED=1 before starting the core. POST /v1/ask with {"question":"Remember my project is Nexora","remember":true}; subsequent requests with remember:true include recent saved messages. Ordinary requests omit history and do not save it. WebSocket equivalent: remember ask followed by a question. Authenticated GET /v1/memory shows the stored message count; DELETE /v1/memory clears it (only when enabled and AI idle). No history is returned by the status endpoint. History is a single local owner's conversation, capped at 12 messages, with a bounded recent context sent to Ollama's /api/chat. The file .jarvis-data/history.json is plaintext, gitignored, and survives restarts. Do not enter sensitive information. Disable memory for private sessions; disabling does not delete existing history. Use one backend process per working directory. On Windows use OS account permissions or disk encryption for protection at rest. Tests mock the model and verify persistence and deletion; live model recall still needs local testing.

@@ -3,6 +3,7 @@ import websocket from '@fastify/websocket';
 import { timingSafeEqual } from 'node:crypto';
 import os from 'node:os';
 import { askOllama, type AskModel } from './ollama';
+import { ConversationMemory } from './memory';
 
 export const allowedOrigins = new Set([
   'http://localhost:3010',
@@ -36,32 +37,54 @@ export function commandReply(command: string): Packet {
   return { status: 'DENIED', action: 'NONE', text: 'This command is not enabled. Try help. No operating system action was performed.' };
 }
 
-export async function buildCore(token: string, askModel: AskModel = askOllama) {
+export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory) {
   if (!/^[a-f0-9]{64}$/i.test(token)) throw new Error('JARVIS_TOKEN must be 64 hexadecimal characters.');
   const secret = Buffer.from(token, 'hex');
   const app = Fastify({ logger: false, disableRequestLogging: true });
   await app.register(websocket, { options: { maxPayload: 4096, perMessageDeflate: false } });
   let clients = 0;
   let modelBusy = false;
-  async function ask(question: string): Promise<Packet> {
+  async function ask(question: string, remember = false): Promise<Packet> {
     if (modelBusy) return { status: 'BUSY', action: 'NONE', text: 'Local AI is busy. Try again after the current response.' };
     if (!question.trim() || question.length > 1000) return { status: 'DENIED', action: 'NONE', text: 'Provide a question of 1–1000 characters.' };
+    if (remember && !memory) return { status: 'DENIED', action: 'NONE', text: 'Persistent memory is disabled.' };
     modelBusy = true;
     try {
-      return { status: 'SUCCESS', action: 'AI_RESPONSE', text: await askModel(question.trim()) };
+      const history = remember ? memory!.read() : [];
+      const text = await askModel(question.trim(), history);
+      if (remember) memory!.append(history, question.trim(), text);
+      return { status: 'SUCCESS', action: 'AI_RESPONSE', text };
     } catch {
-      return { status: 'ERROR', action: 'NONE', text: 'Local AI unavailable. Check Ollama and the qwen2.5:3b model.' };
+      return { status: 'ERROR', action: 'NONE', text: 'Local AI or memory storage unavailable. Check Ollama and the local memory configuration.' };
     } finally { modelBusy = false; }
   }
-  app.post<{Body: {question?: unknown}}>('/v1/ask', { bodyLimit: 8192 }, async (request, reply) => {
+  app.post<{Body: {question?: unknown; remember?: unknown}}>('/v1/ask', { bodyLimit: 8192 }, async (request, reply) => {
     const origin = request.headers.origin;
     if (origin && !allowedOrigins.has(origin)) return reply.code(403).send({ error: 'Forbidden origin' });
     const match = /^Bearer ([a-f0-9]{64})$/i.exec(request.headers.authorization || '');
     if (!match || !timingSafeEqual(Buffer.from(match[1]!, 'hex'), secret)) return reply.code(401).send({ error: 'Unauthorized' });
     const question = request.body?.question;
     if (typeof question !== 'string' || !question.trim() || question.length > 1000) return reply.code(400).send({ error: 'Invalid question' });
-    const result = await ask(question);
-    return reply.code(result.status === 'BUSY' ? 429 : result.status === 'ERROR' ? 503 : 200).send(result);
+    if (request.body.remember !== undefined && typeof request.body.remember !== 'boolean') return reply.code(400).send({ error: 'Invalid remember flag' });
+    const result = await ask(question, request.body.remember === true);
+    return reply.code(result.status === 'BUSY' ? 429 : result.status === 'ERROR' ? 503 : result.status === 'DENIED' ? 403 : 200).send(result);
+  });
+  function canManageMemory(request: { headers: { origin?: string; authorization?: string } }) {
+    const origin = request.headers.origin;
+    const match = /^Bearer ([a-f0-9]{64})$/i.exec(request.headers.authorization || '');
+    return (!origin || allowedOrigins.has(origin)) && !!match && timingSafeEqual(Buffer.from(match[1]!, 'hex'), secret);
+  }
+  app.get('/v1/memory', async (request, reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({ error: 'Unauthorized' });
+    try { return { enabled: !!memory, messages: memory?.read().length ?? 0 }; }
+    catch { return reply.code(503).send({ error: 'Memory unavailable' }); }
+  });
+  app.delete('/v1/memory', async (request, reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!memory) return reply.code(403).send({ error: 'Memory disabled' });
+    if (modelBusy) return reply.code(409).send({ error: 'AI busy; retry after completion' });
+    try { memory.clear(); return { cleared: true }; }
+    catch { return reply.code(503).send({ error: 'Memory unavailable' }); }
   });
   app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'read-only' }));
   app.get('/jarvis-core', {
@@ -116,6 +139,10 @@ export async function buildCore(token: string, askModel: AskModel = askOllama) {
         send({ status: 'DENIED', text: 'Invalid command.', action: 'NONE' }); return;
       }
       const command = packet.command.trim();
+      if (/^remember ask\s+/i.test(command)) {
+        send(await ask(command.replace(/^remember ask\s+/i, ''), true));
+        return;
+      }
       if (/^ask\s+/i.test(command)) {
         send(await ask(command.replace(/^ask\s+/i, '')));
         return;

@@ -2,6 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import WebSocket from 'ws';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ConversationMemory } from '../src/server/memory';
 import { buildCore, commandReply } from '../src/server/core';
 
 const token = 'a'.repeat(64);
@@ -82,13 +86,40 @@ test('AI failure is reported without pretending success', async () => {
 test('Ollama adapter uses only the fixed local endpoint and model', async () => {
   const { askOllama } = await import('../src/server/ollama');
   const mock: typeof fetch = async (url, init) => {
-    assert.equal(url, 'http://127.0.0.1:11434/api/generate');
+    assert.equal(url, 'http://127.0.0.1:11434/api/chat');
     assert.equal(init?.redirect, 'error');
     const body = JSON.parse(String(init?.body));
     assert.equal(body.model, 'qwen2.5:3b');
     assert.equal(body.stream, false);
-    assert.equal(body.prompt, 'Hello');
-    return new Response(JSON.stringify({ response: ' Local answer. ' }));
+    assert.deepEqual(body.messages.at(-1), { role: 'user', content: 'Hello' });
+    return new Response(JSON.stringify({ message: { content: ' Local answer. ' } }));
   };
-  assert.equal(await askOllama('Hello', mock), 'Local answer.');
+  assert.equal(await askOllama('Hello', [], mock), 'Local answer.');
+});
+
+test('memory is opt-in, persisted across restarts, authenticated and erasable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jarvis-memory-'));
+  const file = join(dir, 'history.json');
+  const headers = { authorization: 'Bearer ' + token };
+  let app = await buildCore(token, async (q, history) => 'Previous messages: ' + (history?.length ?? 0), new ConversationMemory(file));
+  const ask = (question: string, remember?: boolean) => app.inject({ method: 'POST', url: '/v1/ask', headers, payload: { question, remember } });
+  try {
+    assert.equal((await ask('Private question')).json().text, 'Previous messages: 0');
+    assert.equal((await app.inject({ url: '/v1/memory', headers })).json().messages, 0);
+    assert.equal((await ask('Remember Nexora', true)).json().text, 'Previous messages: 0');
+    await app.close();
+    app = await buildCore(token, async (q, history) => 'Previous messages: ' + (history?.length ?? 0), new ConversationMemory(file));
+    assert.equal((await ask('Follow up', true)).json().text, 'Previous messages: 2');
+    assert.equal((await ask('Private again')).json().text, 'Previous messages: 0');
+    assert.equal((await app.inject('/v1/memory')).statusCode, 401);
+    assert.equal((await app.inject({ method: 'DELETE', url: '/v1/memory', headers })).json().cleared, true);
+    assert.equal((await app.inject({ url: '/v1/memory', headers })).json().messages, 0);
+  } finally { await app.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('memory unavailable by default', async () => {
+  const app = await buildCore(token, async () => 'unused');
+  try {
+    const result = await app.inject({ method: 'POST', url: '/v1/ask', headers: { authorization: 'Bearer ' + token }, payload: { question: 'hello', remember: true } });
+    assert.equal(result.statusCode, 403);
+  } finally { await app.close(); }
 });
