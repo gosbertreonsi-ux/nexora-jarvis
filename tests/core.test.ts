@@ -56,3 +56,39 @@ test('origin, authentication and command protocol', { timeout: 15000 }, async ()
     await app.close();
   }
 });
+
+test('AI API requires token and returns only model text', async () => {
+  let calls = 0;
+  const app = await buildCore(token, async q => { calls++; return 'Answer: ' + q; });
+  try {
+    const request = { method: 'POST' as const, url: '/v1/ask', payload: { question: 'Hello' } };
+    assert.equal((await app.inject(request)).statusCode, 401);
+    assert.equal((await app.inject({ ...request, headers: { authorization: 'Bearer ' + token, origin: 'https://example.com' } })).statusCode, 403);
+    assert.equal(calls, 0);
+    const response = await app.inject({ ...request, headers: { authorization: 'Bearer ' + token } });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().text, 'Answer: Hello');
+    assert.equal(calls, 1);
+  } finally { await app.close(); }
+});
+test('AI failure is reported without pretending success', async () => {
+  const app = await buildCore(token, async () => { throw new Error('offline'); });
+  try {
+    const response = await app.inject({ method: 'POST', url: '/v1/ask', headers: { authorization: 'Bearer ' + token }, payload: {question: 'Hello'} });
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.json().status, 'ERROR');
+  } finally { await app.close(); }
+});
+test('Ollama adapter uses only the fixed local endpoint and model', async () => {
+  const { askOllama } = await import('../src/server/ollama');
+  const mock: typeof fetch = async (url, init) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/generate');
+    assert.equal(init?.redirect, 'error');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.model, 'qwen2.5:3b');
+    assert.equal(body.stream, false);
+    assert.equal(body.prompt, 'Hello');
+    return new Response(JSON.stringify({ response: ' Local answer. ' }));
+  };
+  assert.equal(await askOllama('Hello', mock), 'Local answer.');
+});
