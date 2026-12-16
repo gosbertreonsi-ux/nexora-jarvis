@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import os from 'node:os';
 import { askOllama, type AskModel } from './ollama';
 import { ConversationMemory } from './memory';
+import { TaskStore, TaskError } from './tasks';
 import { planWithOllama, validatePlan, type Plan, type PlanModel } from './planner';
 
 export const allowedOrigins = new Set([
@@ -38,7 +39,7 @@ export function commandReply(command: string): Packet {
   return { status: 'DENIED', action: 'NONE', text: 'This command is not enabled. Try help. No operating system action was performed.' };
 }
 
-export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory, planModel: PlanModel = planWithOllama) {
+export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory, planModel: PlanModel = planWithOllama, tasks?: TaskStore) {
   if (!/^[a-f0-9]{64}$/i.test(token)) throw new Error('JARVIS_TOKEN must be 64 hexadecimal characters.');
   const secret = Buffer.from(token, 'hex');
   const app = Fastify({ logger: false, disableRequestLogging: true });
@@ -105,7 +106,38 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
     try { memory.clear(); return { cleared: true }; }
     catch { return reply.code(503).send({ error: 'Memory unavailable' }); }
   });
-  app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'read-only' }));
+  function taskFailure(error: unknown, reply: import('fastify').FastifyReply) {
+    if (error instanceof TaskError) return reply.code(error.statusCode).send({ error: error.message });
+    return reply.code(503).send({ error: 'Local task storage unavailable' });
+  }
+  app.get('/v1/tasks', async (request, reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    if (!tasks) return reply.code(503).send({error:'Task storage disabled'});
+    try { return { tasks: tasks.list() }; } catch (error) { return taskFailure(error,reply); }
+  });
+  app.post('/v1/tasks', {bodyLimit:32768}, async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    if (!tasks) return reply.code(503).send({error:'Task storage disabled'});
+    try { return reply.code(201).send(tasks.create(request.body)); } catch (error) { return taskFailure(error,reply); }
+  });
+  app.get<{Params:{id:string}}>('/v1/tasks/:id', async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    if (!tasks) return reply.code(503).send({error:'Task storage disabled'});
+    try { return tasks.get(request.params.id); } catch (error) { return taskFailure(error,reply); }
+  });
+  app.post<{Params:{id:string}}>('/v1/tasks/:id/transition', {bodyLimit:4096}, async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    if (!tasks) return reply.code(503).send({error:'Task storage disabled'});
+    try { return tasks.transition(request.params.id, request.body); } catch (error) { return taskFailure(error,reply); }
+  });
+  app.delete<{Params:{id:string};Querystring:{version?:string}}>('/v1/tasks/:id', async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    if (!tasks) return reply.code(503).send({error:'Task storage disabled'});
+    const version = Number(request.query.version);
+    if (!Number.isSafeInteger(version) || version < 1) return reply.code(400).send({error:'Invalid version'});
+    try { tasks.remove(request.params.id,version); return {removed:true}; } catch (error) { return taskFailure(error,reply); }
+  });
+  app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'manual-task-tracking', phase: 8, features: { planning: true, tasks: !!tasks, memory: !!memory, nativeExecution: false } }));
   app.get('/jarvis-core', {
     websocket: true,
     preValidation: async (request, reply) => {

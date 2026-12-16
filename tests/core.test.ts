@@ -164,3 +164,45 @@ test('planner uses structured local Ollama request', async () => {
   assert.equal(plan.steps.length, 1);
   assert.equal(plan.executionEnabled, false);
 });
+
+test('persistent task lifecycle enforces explicit manual transitions', async () => {
+  const { TaskStore } = await import('../src/server/tasks');
+  const dir = mkdtempSync(join(tmpdir(),'jarvis-tasks-'));
+  const file = join(dir,'tasks.json');
+  const headers = {authorization:'Bearer '+token};
+  let app = await buildCore(token, undefined, undefined, undefined, new TaskStore(file));
+  const payload = {goal:'Test Nexora',executionEnabled:true,status:'completed',steps:[
+    {title:'Review',description:'Review requirements',successCriteria:'Requirements checked',status:'completed'},
+    {title:'Verify',description:'Verify results',successCriteria:'Results recorded'}
+  ]};
+  try {
+    assert.equal((await app.inject('/v1/tasks')).statusCode,401);
+    const req = {method:'POST' as const,url:'/v1/tasks',headers,payload};
+    const saved = await app.inject(req);
+    assert.equal(saved.statusCode,201);
+    let task = saved.json();
+    assert.equal(task.status,'draft');
+    assert.equal(task.executionEnabled,false);
+    assert.equal(task.steps[0].status,'pending');
+    const url = '/v1/tasks/'+task.id+'/transition';
+    const change = (action:string, expectedVersion:number,stepId?:number) => app.inject({method:'POST',url,headers,payload:{action,expectedVersion,stepId}});
+    assert.equal((await change('start',1)).statusCode,409);
+    task = (await change('approve',1)).json();
+    assert.equal(task.status,'approved');
+    assert.equal((await change('start',1)).statusCode,409);
+    task = (await change('start',2)).json();
+    assert.equal(task.status,'in_progress');
+    assert.equal((await change('complete-step',3,2)).statusCode,409);
+    task = (await change('complete-step',3,1)).json();
+    assert.equal(task.steps[0].status,'completed');
+    await app.close();
+    app = await buildCore(token,undefined,undefined,undefined,new TaskStore(file));
+    assert.equal((await app.inject({url:'/v1/tasks/'+task.id,headers})).json().version,4);
+    task = (await change('complete-step',4,2)).json();
+    assert.equal(task.status,'completed');
+    assert.equal(task.completionSource,'manual');
+    assert.equal((await change('cancel',5)).statusCode,409);
+    assert.equal((await app.inject({method:'DELETE',url:'/v1/tasks/'+task.id+'?version=5',headers})).json().removed,true);
+    assert.equal((await app.inject({url:'/v1/tasks',headers})).json().tasks.length,0);
+  } finally { await app.close(); rmSync(dir,{recursive:true,force:true}); }
+});

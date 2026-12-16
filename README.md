@@ -35,3 +35,9 @@ Set JARVIS_MEMORY_ENABLED=1 before starting the core. POST /v1/ask with {"questi
 ## Reviewable task planning
 
 Authenticated POST /v1/plan accepts {"goal":"Prepare a project testing checklist"}. WebSocket equivalent: plan followed by a goal. The local Qwen model generates 1–6 ordered steps, each with title, description and success criteria. The server validates the output and sets all steps to pending, the plan to draft, and executionEnabled to false. Plans are returned to the caller and not persisted or executed. The planner and chat share the same one-request concurrency guard. Tests use a mocked model; live structured output needs local verification. Dashboard integration remains pending.
+
+## Phase 8: persistent manual task tracking
+
+The health endpoint now reports phase: 8 and the tasks feature. Save a reviewed plan with POST /v1/tasks (send its goal and steps). GET /v1/tasks lists stored plans and GET /v1/tasks/:id retrieves one. POST /v1/tasks/:id/transition accepts action and expectedVersion, plus stepId for complete-step. Actions: approve, start, complete-step (next pending step only), cancel. Every successful transition increments version. DELETE /v1/tasks/:id?version=N removes completed or cancelled tasks only. All routes require the local bearer token. Task status is manually reported, never inferred as completed by AI. No native commands execute. Storage is plaintext .jarvis-data/tasks.json, gitignored, max 100 tasks; run one process per directory. Task generation still works without persistence until explicitly saved. No external service or database is required. Dashboard UI integration remains pending.
+
+If tsx is missing on Windows, run npm.cmd ci --include=dev and check node_modules/.bin/tsx.cmd. Stop the old secured core before starting the new one. Check /health for phase: 8 before testing new endpoints.
