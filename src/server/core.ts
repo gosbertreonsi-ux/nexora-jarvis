@@ -4,13 +4,14 @@ import { timingSafeEqual } from 'node:crypto';
 import os from 'node:os';
 import { askOllama, type AskModel } from './ollama';
 import { ConversationMemory } from './memory';
+import { planWithOllama, validatePlan, type Plan, type PlanModel } from './planner';
 
 export const allowedOrigins = new Set([
   'http://localhost:3010',
   'http://127.0.0.1:3010',
 ]);
 
-type Packet = { status: string; protocol?: string; text?: string; action?: string; metrics?: Record<string, unknown> };
+type Packet = { status: string; protocol?: string; text?: string; action?: string; metrics?: Record<string, unknown>; plan?: Plan };
 
 export function metrics() {
   return {
@@ -32,12 +33,12 @@ export function commandReply(command: string): Packet {
     return { status: 'SUCCESS', action: 'TIME', text: 'Local time: ' + new Date().toLocaleTimeString() };
   }
   if (['help', 'what can you do', 'commands'].includes(normalized)) {
-    return { status: 'SUCCESS', action: 'HELP', text: 'Available commands: system status, current time, help, and ask followed by a question. Native actions are disabled in this recovery release.' };
+    return { status: 'SUCCESS', action: 'HELP', text: 'Available commands: system status, current time, help, ask followed by a question, and plan followed by a goal. Native actions are disabled in this recovery release.' };
   }
   return { status: 'DENIED', action: 'NONE', text: 'This command is not enabled. Try help. No operating system action was performed.' };
 }
 
-export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory) {
+export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory, planModel: PlanModel = planWithOllama) {
   if (!/^[a-f0-9]{64}$/i.test(token)) throw new Error('JARVIS_TOKEN must be 64 hexadecimal characters.');
   const secret = Buffer.from(token, 'hex');
   const app = Fastify({ logger: false, disableRequestLogging: true });
@@ -74,6 +75,24 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
     const match = /^Bearer ([a-f0-9]{64})$/i.exec(request.headers.authorization || '');
     return (!origin || allowedOrigins.has(origin)) && !!match && timingSafeEqual(Buffer.from(match[1]!, 'hex'), secret);
   }
+  async function plan(goal: string): Promise<Packet> {
+    if (modelBusy) return { status: 'BUSY', action: 'NONE', text: 'Local AI is busy.' };
+    if (!goal.trim() || goal.length > 1000) return { status: 'DENIED', action: 'NONE', text: 'Provide a goal of 1–1000 characters.' };
+    modelBusy = true;
+    try {
+      const result = validatePlan(await planModel(goal.trim()), goal.trim());
+      return { status: 'SUCCESS', action: 'PLAN_DRAFT', text: 'Draft plan created for your review. No tasks were executed.', plan: result };
+    } catch {
+      return { status: 'ERROR', action: 'NONE', text: 'Local planner unavailable or returned an invalid plan. No tasks were executed.' };
+    } finally { modelBusy = false; }
+  }
+  app.post<{Body: {goal?: unknown}}>('/v1/plan', { bodyLimit: 8192 }, async (request, reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({ error: 'Unauthorized' });
+    const goal = request.body?.goal;
+    if (typeof goal !== 'string' || !goal.trim() || goal.length > 1000) return reply.code(400).send({ error: 'Invalid goal' });
+    const result = await plan(goal);
+    return reply.code(result.status === 'BUSY' ? 429 : result.status === 'ERROR' ? 503 : 200).send(result);
+  });
   app.get('/v1/memory', async (request, reply) => {
     if (!canManageMemory(request)) return reply.code(401).send({ error: 'Unauthorized' });
     try { return { enabled: !!memory, messages: memory?.read().length ?? 0 }; }
@@ -139,6 +158,10 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
         send({ status: 'DENIED', text: 'Invalid command.', action: 'NONE' }); return;
       }
       const command = packet.command.trim();
+      if (/^plan\s+/i.test(command)) {
+        send(await plan(command.replace(/^plan\s+/i, '')));
+        return;
+      }
       if (/^remember ask\s+/i.test(command)) {
         send(await ask(command.replace(/^remember ask\s+/i, ''), true));
         return;

@@ -123,3 +123,44 @@ test('memory unavailable by default', async () => {
     assert.equal(result.statusCode, 403);
   } finally { await app.close(); }
 });
+
+test('planner authenticates and returns draft only', async () => {
+  let calls = 0;
+  const app = await buildCore(token, async () => 'unused', undefined, async () => {
+    calls++;
+    return { executionEnabled: true, steps: [{title: 'Review', description: 'Read requirements', successCriteria: 'Requirements listed', status: 'complete', command: 'not executed'}] };
+  });
+  try {
+    const req = { method: 'POST' as const, url: '/v1/plan', payload: {goal: 'Study project'} };
+    assert.equal((await app.inject(req)).statusCode, 401);
+    assert.equal(calls, 0);
+    const headers = { authorization: 'Bearer ' + token };
+    const result = await app.inject({...req, headers});
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(result.json().plan, {goal: 'Study project', status: 'draft', executionEnabled: false, steps: [{id: 1, title: 'Review', description: 'Read requirements', successCriteria: 'Requirements listed', status: 'pending'}]});
+    assert.equal((await app.inject({...req, headers, payload: {goal: ''}})).statusCode, 400);
+    assert.equal(calls, 1);
+  } finally { await app.close(); }
+});
+test('planner rejects invalid model output', async () => {
+  const app = await buildCore(token, async () => 'unused', undefined, async () => ({steps: []}));
+  try {
+    const result = await app.inject({method: 'POST', url: '/v1/plan', headers: {authorization: 'Bearer ' + token}, payload: {goal: 'Study'}});
+    assert.equal(result.statusCode, 503);
+    assert.equal(result.json().plan, undefined);
+  } finally { await app.close(); }
+});
+test('planner uses structured local Ollama request', async () => {
+  const { planWithOllama, validatePlan } = await import('../src/server/planner');
+  const mock: typeof fetch = async (url, init) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/chat');
+    assert.equal(init?.redirect, 'error');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.model, 'qwen2.5:3b');
+    assert.equal(body.format.type, 'object');
+    return new Response(JSON.stringify({message: {content: JSON.stringify({steps: [{title: 'Read', description: 'Read notes', successCriteria: 'Notes reviewed'}]})}}));
+  };
+  const plan = validatePlan(await planWithOllama('Study', mock), 'Study');
+  assert.equal(plan.steps.length, 1);
+  assert.equal(plan.executionEnabled, false);
+});
