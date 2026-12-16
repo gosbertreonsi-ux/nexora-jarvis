@@ -264,3 +264,17 @@ test('application launch is disabled by default',async()=>{
     assert.equal((await app.inject({method:'POST',url:'/v1/apps/prepare',headers,payload:{appId:'notepad'}})).statusCode,403);
   } finally {await app.close();}
 });
+
+test('launcher rate limit and absent ticket cancellation',async()=>{
+  const {AppLauncher}=await import('../src/server/app-launcher');
+  let count=0;
+  const launcher=new AppLauncher(true,async()=>{count++;},()=>1000);
+  assert.equal(launcher.cancel(undefined),false);
+  for(let i=0;i<3;i++){
+    const ticket=launcher.prepare('notepad')!;
+    assert.equal((await launcher.confirm(ticket.ticketId,true)).status,'requested');
+  }
+  const extra=launcher.prepare('notepad')!;
+  assert.equal((await launcher.confirm(extra.ticketId,true)).status,'busy');
+  assert.equal(count,3);
+});

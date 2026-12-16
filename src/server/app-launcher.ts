@@ -41,7 +41,7 @@ export class AppLauncher {
     return {ticketId:ticket.id,appId:app.id,label:app.label,expiresAt:new Date(ticket.expiresAt).toISOString()};
   }
   cancel(ticketId:unknown) {
-    if (this.ticket?.id !== ticketId) return false;
+    if (typeof ticketId !== 'string' || !this.ticket || this.ticket.id !== ticketId) return false;
     this.ticket=undefined;return true;
   }
   async confirm(ticketId:unknown, approved:unknown) {

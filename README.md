@@ -1,6 +1,6 @@
 # Nexora JARVIS — secure local recovery
 
-This branch runs a read-only local core; the original main branch is preserved. No shell execution, application launching, arbitrary file modification, vault operations, or external access is enabled. Optional local conversation storage is described below.
+This branch runs a local core with read-only diagnostics, manual task tracking, and optional confirmed launching of two fixed Windows applications. No arbitrary shell execution, file modification, vault operations, or external access is enabled. Optional local conversation storage is described below.
 
 Generate a new local 32-byte random token in PowerShell and start the service:
 
@@ -16,7 +16,7 @@ $env:JARVIS_TOKEN | Set-Clipboard
 npm.cmd run dev
 ```
 
-The token is copied to the clipboard. Paste it into the dashboard token field and then clear the clipboard. It is not stored by the dashboard. Use the companion dashboard recovery branch, set its WebSocket URL to ws://127.0.0.1:8082/jarvis-core and start it at http://127.0.0.1:3010. Do not expose this service to a network. The token is sent only over loopback; it is not a production authentication scheme.
+The token is copied to the clipboard. Paste it into the dashboard token field and then clear the clipboard. It is not stored by the dashboard. Use the companion HTTP dashboard recovery branch and start it at http://127.0.0.1:3010. Do not expose this service to a network. The token is sent only over loopback; it is not a production authentication scheme.
 
 Health: http://127.0.0.1:8082/health. The WebSocket requires an exact local dashboard origin and an authentication packet before sending telemetry or handling commands.
 
