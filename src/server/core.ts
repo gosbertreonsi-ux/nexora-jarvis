@@ -6,6 +6,7 @@ import { askOllama, type AskModel } from './ollama';
 import { ConversationMemory } from './memory';
 import { TaskStore, TaskError } from './tasks';
 import { capabilities, readCapability } from './capabilities';
+import { AppLauncher } from './app-launcher';
 import { planWithOllama, validatePlan, type Plan, type PlanModel } from './planner';
 
 export const allowedOrigins = new Set([
@@ -40,7 +41,7 @@ export function commandReply(command: string): Packet {
   return { status: 'DENIED', action: 'NONE', text: 'This command is not enabled. Try help. No operating system action was performed.' };
 }
 
-export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory, planModel: PlanModel = planWithOllama, tasks?: TaskStore) {
+export async function buildCore(token: string, askModel: AskModel = askOllama, memory?: ConversationMemory, planModel: PlanModel = planWithOllama, tasks?: TaskStore, launcher = new AppLauncher(false)) {
   if (!/^[a-f0-9]{64}$/i.test(token)) throw new Error('JARVIS_TOKEN must be 64 hexadecimal characters.');
   const secret = Buffer.from(token, 'hex');
   const app = Fastify({ logger: false, disableRequestLogging: true });
@@ -140,7 +141,7 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
   });
   app.get('/v1/capabilities', async (request,reply) => {
     if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
-    return {capabilities, nativeExecution:false};
+    return {capabilities:capabilities.map(c=>c.id==='apps.launch'?{...c,available:launcher.enabled,access:launcher.enabled?'confirmation-required':'disabled',description:'Open approved Windows apps only after explicit confirmation.'}:c), nativeExecution:false, applicationLaunch:launcher.enabled};
   });
   app.post<{Body:{id?:unknown}}>('/v1/capabilities/read', {bodyLimit:2048}, async (request,reply) => {
     if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
@@ -150,8 +151,29 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
     const result = readCapability(id);
     return {id,access:'read-only',result};
   });
+  app.get('/v1/apps', async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    return launcher.status();
+  });
+  app.post<{Body:{appId?:unknown}}>('/v1/apps/prepare', {bodyLimit:2048}, async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    const ticket=launcher.prepare(request.body?.appId);
+    return ticket || reply.code(403).send({error:'Application unavailable'});
+  });
+  app.post<{Body:{ticketId?:unknown;approved?:unknown}}>('/v1/apps/confirm', {bodyLimit:2048}, async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    const result=await launcher.confirm(request.body?.ticketId,request.body?.approved);
+    if(result.status==='denied')return reply.code(403).send({error:'Confirmation missing, invalid or expired'});
+    if(result.status==='busy')return reply.code(429).send({error:'Launch limit reached'});
+    if(result.status==='failed')return reply.code(503).send({error:'Windows could not start the application'});
+    return {status:'requested',appId:result.appId,text:'Windows launch requested. Check the desktop for the application.'};
+  });
+  app.post<{Body:{ticketId?:unknown}}>('/v1/apps/cancel', {bodyLimit:2048}, async (request,reply) => {
+    if (!canManageMemory(request)) return reply.code(401).send({error:'Unauthorized'});
+    return {cancelled:launcher.cancel(request.body?.ticketId)};
+  });
   // Phase 8 stays as the API compatibility version for the existing dashboard.
-  app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'manual-task-tracking', phase: 8, implementationPhase: 10, features: { planning: true, tasks: !!tasks, memory: !!memory, diagnostics: true, nativeExecution: false } }));
+  app.get('/health', async () => ({ status: 'ok', service: 'nexora-jarvis', mode: 'manual-task-tracking', phase: 8, implementationPhase: 11, features: { planning: true, tasks: !!tasks, memory: !!memory, diagnostics: true, nativeExecution: false, applicationLaunch: launcher.enabled } }));
   app.get('/jarvis-core', {
     websocket: true,
     preValidation: async (request, reply) => {

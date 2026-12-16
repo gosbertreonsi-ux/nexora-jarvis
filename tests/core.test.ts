@@ -228,3 +228,39 @@ test('capabilities require authentication and expose only fixed read-only diagno
     assert.equal((await app.inject({method:'POST',url:'/v1/capabilities/read',payload:{id:'system.clock'}})).statusCode,401);
   } finally {await app.close();}
 });
+
+test('application launch is opt-in, allowlisted and requires single-use confirmation', async () => {
+  const {AppLauncher}=await import('../src/server/app-launcher');
+  let now=10000; const launched:string[]=[];
+  const launcher=new AppLauncher(true,async id=>{launched.push(id);},()=>now);
+  const app=await buildCore(token,undefined,undefined,undefined,undefined,launcher);
+  const headers={authorization:'Bearer '+token};
+  const post=(path:string,payload:object)=>app.inject({method:'POST',url:'/v1/apps/'+path,headers,payload});
+  try {
+    assert.equal((await app.inject('/v1/apps')).statusCode,401);
+    assert.equal((await post('prepare',{appId:'unknown'})).statusCode,403);
+    assert.equal((await post('confirm',{approved:true,ticketId:'invalid'})).statusCode,403);
+    const first=(await post('prepare',{appId:'notepad'})).json();
+    assert.equal(launched.length,0);
+    assert.equal((await post('confirm',{ticketId:first.ticketId,approved:false})).statusCode,403);
+    assert.equal((await post('confirm',{ticketId:first.ticketId,approved:true})).statusCode,200);
+    assert.deepEqual(launched,['notepad']);
+    assert.equal((await post('confirm',{ticketId:first.ticketId,approved:true})).statusCode,403);
+    const second=(await post('prepare',{appId:'calculator'})).json();
+    now+=31000;
+    assert.equal((await post('confirm',{ticketId:second.ticketId,approved:true})).statusCode,403);
+    const third=(await post('prepare',{appId:'calculator'})).json();
+    assert.equal((await post('cancel',{ticketId:third.ticketId})).json().cancelled,true);
+    assert.equal((await post('confirm',{ticketId:third.ticketId,approved:true})).statusCode,403);
+    assert.equal(launched.length,1);
+    assert.equal((await app.inject({url:'/v1/apps',headers})).json().recent.length,1);
+  } finally {await app.close();}
+});
+test('application launch is disabled by default',async()=>{
+  const app=await buildCore(token);
+  const headers={authorization:'Bearer '+token};
+  try {
+    assert.equal((await app.inject({url:'/v1/apps',headers})).json().enabled,false);
+    assert.equal((await app.inject({method:'POST',url:'/v1/apps/prepare',headers,payload:{appId:'notepad'}})).statusCode,403);
+  } finally {await app.close();}
+});
