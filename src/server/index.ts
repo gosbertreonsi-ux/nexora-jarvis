@@ -1,15 +1,19 @@
 import 'dotenv/config';
 import { buildCore } from './core';
 import { ConversationMemory } from './memory';
+import { TaskStore } from './tasks';
+import { AppLauncher } from './app-launcher';
 import { resolve } from 'node:path';
 
 async function start() {
   const port = Number(process.env.PORT || '8082');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
   const memory = process.env.JARVIS_MEMORY_ENABLED === '1' ? new ConversationMemory(resolve('.jarvis-data', 'history.json')) : undefined;
-  const app = await buildCore(process.env.JARVIS_TOKEN || '', undefined, memory);
+  const tasks = new TaskStore(resolve('.jarvis-data','tasks.json'));
+  const launcher = new AppLauncher(process.platform === 'win32' && process.env.JARVIS_APP_LAUNCH_ENABLED === '1');
+  const app = await buildCore(process.env.JARVIS_TOKEN || '', undefined, memory, undefined, tasks, launcher);
   await app.listen({ host: '127.0.0.1', port });
-  console.log('JARVIS read-only core listening on 127.0.0.1:' + port);
+  console.log('JARVIS phase 11 core listening on 127.0.0.1:' + port);
   const stop = () => {
     for (const socket of app.websocketServer.clients) socket.terminate();
     void app.close();
