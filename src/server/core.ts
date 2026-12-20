@@ -185,9 +185,13 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
     let authenticated = false;
     let telemetry: ReturnType<typeof setInterval> | undefined;
     let commands = 0;
+    let processing = false;
     let windowStart = Date.now();
     const send = (packet: Packet) => {
-      if (socket.readyState === 1) socket.send(JSON.stringify(packet));
+      if (socket.readyState === 1) {
+        if (socket.bufferedAmount > 65536) { socket.terminate(); return; }
+        socket.send(JSON.stringify(packet));
+      }
     };
     const timeout = setTimeout(() => socket.close(1008, 'Authentication required'), 5000);
     socket.on('error', () => socket.close());
@@ -225,6 +229,9 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
       if (typeof packet.command !== 'string' || !packet.command.trim() || packet.command.length > 500) {
         send({ status: 'DENIED', text: 'Invalid command.', action: 'NONE' }); return;
       }
+      if (processing) { send({ status: 'DENIED', text: 'Another command is running.', action: 'NONE' }); return; }
+      processing = true;
+      try {
       const command = packet.command.trim();
       if (/^plan\s+/i.test(command)) {
         send(await plan(command.replace(/^plan\s+/i, '')));
@@ -239,6 +246,9 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
         return;
       }
       send(commandReply(command));
+      } catch {
+        send({ status: 'DENIED', text: 'Command failed.', action: 'NONE' });
+      } finally { processing = false; }
     });
   });
   return app;
