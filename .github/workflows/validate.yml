@@ -1,9 +1,8 @@
 name: JARVIS validation
 on:
   push:
-    branches: [feature/secure-local-core]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -17,4 +16,5 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - run: npx --no-install tsc --noEmit
       - run: npm test
