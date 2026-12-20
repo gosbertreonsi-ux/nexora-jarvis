@@ -27,7 +27,7 @@ export function launchWindowsApp(id: AppId): Promise<void> {
 }
 
 export class AppLauncher {
-  private ticket?: Ticket;
+  private ticket: Ticket | undefined;
   private recent: number[] = [];
   private audit: Entry[] = [];
   private running = false;
