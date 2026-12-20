@@ -73,7 +73,7 @@ export async function buildCore(token: string, askModel: AskModel = askOllama, m
     const result = await ask(question, request.body.remember === true);
     return reply.code(result.status === 'BUSY' ? 429 : result.status === 'ERROR' ? 503 : result.status === 'DENIED' ? 403 : 200).send(result);
   });
-  function canManageMemory(request: { headers: { origin?: string; authorization?: string } }) {
+  function canManageMemory(request: { headers: { origin?: string | undefined; authorization?: string | undefined } }) {
     const origin = request.headers.origin;
     const match = /^Bearer ([a-f0-9]{64})$/i.exec(request.headers.authorization || '');
     return (!origin || allowedOrigins.has(origin)) && !!match && timingSafeEqual(Buffer.from(match[1]!, 'hex'), secret);
