@@ -14,9 +14,12 @@ async function start() {
   const app = await buildCore(process.env.JARVIS_TOKEN || '', undefined, memory, undefined, tasks, launcher);
   await app.listen({ host: '127.0.0.1', port });
   console.log('JARVIS phase 11 core listening on 127.0.0.1:' + port);
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     for (const socket of app.websocketServer.clients) socket.terminate();
-    void app.close();
+    void app.close().catch(() => { console.error('JARVIS shutdown failed'); process.exitCode = 1; });
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
