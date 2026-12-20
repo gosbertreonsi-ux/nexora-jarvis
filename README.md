@@ -49,3 +49,46 @@ Authenticated GET /v1/capabilities lists available and disabled features. POST /
 ## Phase 11: approved local applications
 
 On Windows only, set JARVIS_APP_LAUNCH_ENABLED=1 before startup to allow Notepad and Calculator. Disabled by default. GET /v1/apps lists the fixed apps and recent launch requests. POST /v1/apps/prepare accepts appId; review the returned ticket and POST /v1/apps/confirm with ticketId and approved:true only if you intend to open that app. Tickets expire in 30 seconds, are single-use, and may be cancelled via /v1/apps/cancel. No arbitrary paths, arguments, shell, elevated privileges, AI-triggered launches or task-triggered launches are supported. Three launch attempts per minute; audit is in memory only. A requested launch is not proof that a window appeared. Health reports implementationPhase:11 and features.applicationLaunch; nativeExecution remains false for arbitrary commands. Automated tests use a mock launcher; live Windows testing is required. Use the companion HTTP dashboard on 3010, not the legacy WebSocket console.
+
+
+## Source-backed architecture review
+
+```mermaid
+flowchart LR
+N0["Dashboard"] --> N1["Loopback Fastify core"] --> N2["Capability checks"] --> N3["Local Ollama"]
+```
+
+## Actual selected project structure
+
+```text
+nexora-jarvis/
+src/server/
+  app-launcher.ts
+  capabilities.ts
+  core.ts
+  index.ts
+  memory.ts
+  ollama.ts
+  planner.ts
+  tasks.ts
+tests/core.test.ts
+.env.example
+.github/
+.gitignore
+package-lock.json
+package.json
+tsconfig.json
+README.md
+```
+
+Selected source paths from repository listings; unexpanded directories and ancillary root configuration are omitted.
+
+## Engineering findings and release gates
+
+Core entry imports memory, task store and app launcher; binds 127.0.0.1. Keep token authentication, explicit launch confirmation and opt-in plaintext memory. Verify protocol, task transitions and Windows launch behavior.
+
+```powershell
+npm.cmd test
+```
+
+Follow the existing local installation instructions above. No verified public deployment; preserve loopback-only operation. Capture genuine screenshots and verify live local behavior before claiming completion. This audit inspected source entry points and manifests; no runtime tests or application changes performed.
